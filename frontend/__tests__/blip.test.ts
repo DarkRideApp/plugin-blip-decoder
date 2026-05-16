@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { readVarint, parseProperties, parseFlags, parseBlipFrame, blipDecoder } from '../blip';
-import type { RawFrame } from '../../../../frontend/lib/protocol-decoders/types';
+import type { RawFrame } from '@darkrideapp/plugin-sdk/react';
 import pako from 'pako';
 
 // Helper: encode a Uint8Array to base64

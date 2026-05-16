@@ -1,4 +1,4 @@
-import type { ProtocolDecoder, RawFrame, DecodedMessage } from '../../../frontend/lib/protocol-decoders/types';
+import type { ProtocolDecoder, RawFrame, DecodedMessage } from '@darkrideapp/plugin-sdk/react';
 import pako from 'pako';
 
 // BLIP message types (bits 0-2 of flags)

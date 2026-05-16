@@ -1,10 +1,8 @@
-import { definePlugin } from '../../shared/plugins/define-plugin';
+import { definePlugin } from '@darkrideapp/plugin-sdk';
 
 export default definePlugin({
   name: 'blip-decoder',
-  version: '1.0.0',
-  register() {
-    // No backend extension points — this is a frontend-only protocol decoder.
-    // The decoder is registered via frontend/plugin.ts.
-  },
+  // No backend extension points — this is a frontend-only protocol decoder.
+  // The decoder registers itself via frontend/plugin.ts.
+  register() {},
 });
