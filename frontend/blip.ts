@@ -226,13 +226,23 @@ function decompressBlipFrames(frames: BlipFrame[]): void {
   }
 }
 
-/** Group frames by message number and direction, reassemble fragmented messages */
+/** Group frames by message number, direction, and type; reassemble fragmented messages */
 function reassembleMessages(frames: BlipFrame[]): DecodedMessage[] {
-  // Key: `${direction}-${messageNumber}`
+  // Key: `${direction}-${type}-${messageNumber}`
+  //
+  // BLIP message numbers are assigned per-originator: each peer has its own
+  // sequential counter for messages it sends as a request, and a reply
+  // (RPY/ERR) is sent by the OTHER peer but tagged with the request's
+  // number. That means a peer's own request #N and that same peer's reply
+  // to the other side's request #N travel in the same direction carrying
+  // the same message number, yet are unrelated messages — grouping by
+  // direction + messageNumber alone merges them. Fragments of one physical
+  // transmission always share the same type as their first fragment, so
+  // including type in the key is safe and disambiguates request vs. reply.
   const groups = new Map<string, BlipFrame[]>();
 
   for (const frame of frames) {
-    const key = `${frame.rawFrame.direction}-${frame.messageNumber}`;
+    const key = `${frame.rawFrame.direction}-${frame.type}-${frame.messageNumber}`;
     const group = groups.get(key);
     if (group) {
       group.push(frame);

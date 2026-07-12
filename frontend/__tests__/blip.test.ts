@@ -422,6 +422,41 @@ describe('blipDecoder.decodeFrames', () => {
     expect(blipDecoder.decodeFrames([])).toEqual([]);
   });
 
+  it('does not merge a REQ and an unrelated RPY that share direction + message number', () => {
+    // BLIP message numbers are assigned per-originator: each peer has its own
+    // sequential counter for messages IT sends as a request, and a reply is
+    // sent by the OTHER peer but tagged with the request's number. So peer A's
+    // own request #1 and peer A's reply to peer B's request #1 both travel in
+    // the same direction (A -> B) carrying the same message number, yet are
+    // completely unrelated messages. Reassembly must not merge them.
+    //
+    // Reproduces a real Couchbase Sync Gateway capture: client sends
+    // getCheckpoint as its own request #1 (up, MSG); server later sends its
+    // own "changes" push as server's request #1 (down, MSG); the client's
+    // reply to that (up, RPY) reuses message number 1 in the "up" direction.
+    const ownReq = buildBlipFrame(1, 0x00, { Profile: 'getCheckpoint' }, '{"client":"abc"}');
+    const replyToPeer = buildBlipFrame(1, 0x01, { Profile: 'changes' }, '[]');
+
+    const frames: RawFrame[] = [
+      makeRawFrame({ id: 1, payload: toBase64(ownReq), direction: 'send', timestamp: '2024-01-01T00:00:00Z' }),
+      makeRawFrame({ id: 2, payload: toBase64(replyToPeer), direction: 'send', timestamp: '2024-01-01T00:00:01Z' }),
+    ];
+
+    const messages = blipDecoder.decodeFrames(frames);
+    expect(messages).toHaveLength(2);
+
+    const req = messages.find(m => m.typeLabel === 'REQ');
+    const rpy = messages.find(m => m.typeLabel === 'RPY');
+    expect(req).toBeDefined();
+    expect(rpy).toBeDefined();
+    expect(req!.properties.Profile).toBe('getCheckpoint');
+    expect(req!.body).toBe('{"client":"abc"}');
+    expect(req!.rawFrameIds).toEqual([1]);
+    expect(rpy!.properties.Profile).toBe('changes');
+    expect(rpy!.body).toBe('[]');
+    expect(rpy!.rawFrameIds).toEqual([2]);
+  });
+
   it('separates messages by direction', () => {
     // Same message number but different directions = different messages
     const req = buildBlipFrame(1, 0x00, { Profile: 'rev' }, 'request');
