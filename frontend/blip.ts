@@ -172,8 +172,16 @@ export function parseBlipFrame(frame: RawFrame): BlipFrame | null {
  * On success, replaces frame.propertiesAndBody with decompressed data and
  * sets frame.decompressedOk = true. On failure, leaves the frame unchanged.
  *
- * Uses strm.output + strm.total_out to read intermediate inflate results
- * (pako 2.x only populates .result on Z_FINISH, which we never call).
+ * Uses pako's public onData callback plus Z_SYNC_FLUSH (not strm.output/
+ * total_out) to read intermediate inflate results. pako 2.x only populates
+ * .result on Z_FINISH, so streaming reads must go through onData — pako
+ * reuses/resets its internal output buffer across push() calls, so slicing
+ * strm.output by cumulative total_out silently reads out of bounds (and
+ * returns an empty array) once the shared stream produces more than one
+ * buffer's worth of output (~64KB) — which happens quickly on a busy
+ * connection and left the rest of the session undecodable. Z_SYNC_FLUSH is
+ * required too: with the default Z_NO_FLUSH, pako only invokes onData once
+ * its internal buffer fills completely, not after each push().
  */
 function decompressBlipFrames(frames: BlipFrame[]): void {
   // Sort chronologically for correct shared-context ordering
@@ -184,8 +192,8 @@ function decompressBlipFrames(frames: BlipFrame[]): void {
     return a.rawFrame.id - b.rawFrame.id;
   });
 
-  // Track inflate state per direction: pako.Inflate + previous total_out
-  const inflaters = new Map<string, { inf: pako.Inflate; prevOut: number }>();
+  // Track one pako.Inflate instance per direction
+  const inflaters = new Map<string, pako.Inflate>();
 
   for (const frame of sorted) {
     if (!frame.compressed || frame.propertiesAndBody.length === 0) {
@@ -194,31 +202,32 @@ function decompressBlipFrames(frames: BlipFrame[]): void {
     }
 
     const dir = frame.rawFrame.direction;
-    if (!inflaters.has(dir)) {
-      inflaters.set(dir, { inf: new pako.Inflate({ raw: true }), prevOut: 0 });
+    let inf = inflaters.get(dir);
+    if (!inf) {
+      inf = new pako.Inflate({ raw: true });
+      inflaters.set(dir, inf);
     }
-    const ctx = inflaters.get(dir)!;
 
     try {
-      const prevOut = ctx.prevOut;
+      const chunks: Uint8Array[] = [];
+      inf.onData = (chunk: Uint8Array) => { chunks.push(chunk); };
 
       // Feed compressed data + sync flush marker so zlib produces output
       const input = new Uint8Array(frame.propertiesAndBody.length + SYNC_FLUSH_MARKER.length);
       input.set(frame.propertiesAndBody);
       input.set(SYNC_FLUSH_MARKER, frame.propertiesAndBody.length);
 
-      ctx.inf.push(input, false);
+      inf.push(input, pako.constants.Z_SYNC_FLUSH);
 
-      const strm = (ctx.inf as any).strm;
-      if ((ctx.inf as any).err || !strm) {
-        continue;
-      }
+      if (inf.err) continue;
 
-      const newOut = strm.total_out;
-      if (newOut > prevOut && strm.output) {
-        frame.propertiesAndBody = new Uint8Array(strm.output.slice(prevOut, newOut));
+      if (chunks.length > 0) {
+        const totalLen = chunks.reduce((sum, c) => sum + c.length, 0);
+        const combined = new Uint8Array(totalLen);
+        let off = 0;
+        for (const c of chunks) { combined.set(c, off); off += c.length; }
+        frame.propertiesAndBody = combined;
         frame.decompressedOk = true;
-        ctx.prevOut = newOut;
       }
     } catch {
       // decompressedOk stays false
