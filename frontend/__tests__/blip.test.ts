@@ -396,6 +396,73 @@ describe('blipDecoder.decodeFrames', () => {
     expect(messages[1].body).toBe('{"rev":"2-abc"}');
   });
 
+  it('decodes every frame in a long compressed run, past pako\'s internal output buffer size', () => {
+    // Regression test: pako's Inflate reuses/resets an internal ~64KB output
+    // buffer across push() calls. A prior implementation read intermediate
+    // results by slicing strm.output using cumulative strm.total_out offsets,
+    // which silently returned an empty array (no error) once the shared
+    // per-direction deflate stream produced more than one buffer's worth of
+    // output — leaving every later message on a busy connection permanently
+    // blank (properties: {}, no body). Real-world capture: 3415 of 3797
+    // request messages came back blank on a single Couchbase Sync Gateway
+    // BLIP session. This builds enough compressed frames on one shared
+    // context to comfortably cross that boundary and asserts none go blank.
+    const encoder = new TextEncoder();
+    const NUL = '\x00';
+    const deflater = new pako.Deflate({ raw: true });
+
+    function compressFrame(messageNumber: number, profile: string, body: string): Uint8Array {
+      const props = encoder.encode('Profile' + NUL + profile + NUL);
+      const propsLen = encodeVarint(props.length);
+      const bodyBytes = encoder.encode(body);
+      const uncompressed = new Uint8Array([...propsLen, ...props, ...bodyBytes]);
+
+      (deflater as any).chunks.length = 0;
+      deflater.push(uncompressed, pako.constants.Z_SYNC_FLUSH);
+      const compChunks: Uint8Array[] = (deflater as any).chunks;
+      const total = compChunks.reduce((s: number, c: Uint8Array) => s + c.length, 0);
+      const compressed = new Uint8Array(total);
+      let off = 0;
+      for (const c of compChunks) { compressed.set(c, off); off += c.length; }
+      const stripped = compressed.slice(0, compressed.length - 4); // drop sync-flush marker
+
+      const msgNum = encodeVarint(messageNumber);
+      const flags = encodeVarint(0x00 | 0x08); // MSG + compressed
+      const crc = [0, 0, 0, 0];
+      return new Uint8Array([...msgNum, ...flags, ...stripped, ...crc]);
+    }
+
+    // Each body is a few KB of unique-ish content (low compressibility keeps
+    // per-frame compressed output non-trivial) so the shared context's
+    // cumulative decompressed output comfortably exceeds pako's ~64KB
+    // internal buffer well before the last frame.
+    const FRAME_COUNT = 60;
+    const frames: RawFrame[] = [];
+    const bodies: string[] = [];
+    for (let i = 0; i < FRAME_COUNT; i++) {
+      const body = JSON.stringify({ index: i, id: `wdw.facility.${i}`, blob: 'x'.repeat(1500) + i });
+      bodies.push(body);
+      const frameData = compressFrame(i + 1, 'rev', body);
+      frames.push(makeRawFrame({
+        id: i + 1,
+        payload: toBase64(frameData),
+        direction: 'receive',
+        timestamp: `2024-01-01T00:00:${String(i).padStart(2, '0')}Z`,
+      }));
+    }
+
+    const messages = blipDecoder.decodeFrames(frames);
+    expect(messages).toHaveLength(FRAME_COUNT);
+
+    const blank = messages.filter(m => Object.keys(m.properties).length === 0 && !m.body);
+    expect(blank).toEqual([]);
+
+    messages.forEach((m, i) => {
+      expect(m.properties.Profile).toBe('rev');
+      expect(m.body).toBe(bodies[i]);
+    });
+  });
+
   it('handles text frames in BLIP connection', () => {
     const frames: RawFrame[] = [
       makeRawFrame({ id: 1, payload: 'hello text', isBinary: false, opcode: 'text' }),
