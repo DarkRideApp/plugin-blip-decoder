@@ -1,6 +1,6 @@
 {
   "name": "@darkrideapp/plugin-blip-decoder",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "BLIP (Couchbase Sync Gateway) protocol decoder for DarkRide traffic inspector",
   "license": "MIT",
   "keywords": ["darkride-plugin"],
